@@ -8,7 +8,8 @@ fails unless the event queue was drained.
 import json
 import logging
 import os
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -1000,9 +1001,9 @@ class _FujiCamera(_Camera):
         self._fake.props["prioritymode"].value = "USB"
         return super().capture(kind)
 
-    def file_delete(self, folder: str, name: str) -> None:
-        super().file_delete(folder, name)
-        self._fake.props["prioritymode"].value = "Camera"
+    def wait_for_event(self, ms: int) -> tuple[int, Any]:
+        self._fake.props["prioritymode"].value = "Camera"  # libgphoto2 does this on each call
+        return super().wait_for_event(ms)
 
 
 def _use_fuji_camera(fake: FakeGP) -> None:
@@ -1225,6 +1226,35 @@ def test_fuji_without_priority_property_can_still_preview(tmp_path: Path, monkey
         assert fake.previews == 1
     finally:
         camera.close()
+
+
+def _wait_until(done: Callable[[], bool], what: str) -> None:
+    deadline = time.monotonic() + 8
+    while not done():
+        assert time.monotonic() < deadline, what
+        time.sleep(0.01)
+
+
+def test_fuji_live_view_survives_a_failed_frame_after_a_still(fuji_cam: tuple[FakeGP, GphotoCamera], tmp_path: Path) -> None:
+    """A failed frame after a still makes the loop drain again, which takes USB control away again."""
+    fake, camera = fuji_cam
+    unusable: list[str] = []
+    camera._on_preview_unusable = unusable.append
+    camera.start()
+    _wait_until(lambda: fake.previews > 0, "live view never started")
+    opens = fake.init_attempts
+
+    fake.preview_error = "[-110] I/O in progress"
+    camera.capture(str(tmp_path / "f.raf"))
+    waits = len(fake.event_waits)
+    _wait_until(lambda: len(fake.event_waits) > waits + 1, "the loop never drained for a retry")
+    frames = fake.previews
+    fake.preview_error = None
+
+    _wait_until(lambda: fake.previews > frames, "live view did not resume")
+    assert camera.is_running()
+    assert not unusable
+    assert fake.init_attempts == opens
 
 
 def test_other_vendors_keep_their_session_for_exposure_writes(fake: FakeGP, cam: GphotoCamera) -> None:

@@ -1350,6 +1350,10 @@ class GphotoCamera:
                         self._drain_events()
                     if not self._native_preview_active:
                         self._prepare_fuji_control()
+                    elif failures and self._fuji_control:
+                        # libgphoto2's wait_for_event gives a Fujifilm body back control priority, and
+                        # the body then refuses live view. The drain before this retry did that again.
+                        self._select_usb_control(self._require())
                     self._native_preview_active = True
                     frame = self._camera.capture_preview()
                     data = bytes(memoryview(frame.get_data_and_size()))
